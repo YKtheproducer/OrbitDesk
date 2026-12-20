@@ -1,0 +1,167 @@
+name: Release OrbitDesk 0.4.1
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release.yml'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'providers/package.json'
+      - 'providers/package-lock.json'
+      - 'scripts/package.cjs'
+      - 'scripts/install-providers.cjs'
+
+permissions: {}
+
+concurrency:
+  group: orbitdesk-release-0.4.1
+  cancel-in-progress: false
+
+env:
+  RELEASE_VERSION: '0.4.1'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: node scripts/install-providers.cjs
+      - run: npm run package:win
+      - name: Verify and archive the release files
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
+          if ($version -ne $env:RELEASE_VERSION) {
+            throw "Expected OrbitDesk $env:RELEASE_VERSION, found $version."
+          }
+          $name = "OrbitDesk-$version"
+          $package = Join-Path $env:GITHUB_WORKSPACE "release/$name-win64"
+          $app = 'resources/app'
+          $managed = "$app/node_modules/orbitdesk-providers/node_modules"
+          $required = @(
+            'OrbitDesk.exe'
+            'OrbitDesk-Antigravity-Bagla.cmd'
+            'OrbitDesk-Gercek-Test.cmd'
+            'LICENSE'
+            'LICENSES.chromium.html'
+            'THIRD-PARTY-LICENSES.txt'
+            'THIRD-PARTY-NOTICES.md'
+            'screenshots/pixel-office-fixture.png'
+            "$app/dist/index.html"
+            "$app/assets/orbitdesk.ico"
+            "$app/assets/orbitdesk.png"
+            "$app/assets/NODE-LICENSE.txt"
+            "$app/core/kimi-read-only.md"
+            "$app/node_modules/node-win-x64/bin/node.exe"
+            "$app/node_modules/node-pty/package.json"
+            "$app/node_modules/node-pty/prebuilds/win32-x64/conpty.node"
+            "$managed/@qwen-code/qwen-code/package.json"
+            "$managed/@qwen-code/qwen-code/cli-entry.js"
+            "$managed/@moonshot-ai/kimi-code/package.json"
+            "$managed/@moonshot-ai/kimi-code/dist/main.mjs"
+          )
+          foreach ($relative in $required) {
+            if (!(Test-Path -LiteralPath (Join-Path $package $relative) -PathType Leaf)) {
+              throw "Packaged file is missing: $relative"
+            }
+          }
+
+          $destination = Join-Path $env:RUNNER_TEMP 'orbitdesk-release'
+          New-Item -ItemType Directory -Path $destination | Out-Null
+          $windowsZip = Join-Path $destination "$name-Windows.zip"
+          $sourceZip = Join-Path $destination "$name-kaynak.zip"
+          # Include the complete package directory and hidden files in the archive.
+          [IO.Compression.ZipFile]::CreateFromDirectory(
+            $package, $windowsZip, [IO.Compression.CompressionLevel]::Optimal, $true
+          )
+          $archive = [IO.Compression.ZipFile]::OpenRead($windowsZip)
+          try {
+            foreach ($relative in $required) {
+              if ($null -eq $archive.GetEntry("$name-win64/$relative")) {
+                throw "Windows ZIP entry is missing: $relative"
+              }
+            }
+          } finally {
+            $archive.Dispose()
+          }
+
+          git -c core.autocrlf=false archive --format=zip --prefix=orbitdesk/ "--output=$sourceZip" $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Source archive creation failed.' }
+
+          $lines = foreach ($file in @($windowsZip, $sourceZip)) {
+            $digest = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$digest  $([IO.Path]::GetFileName($file))"
+          }
+          Set-Content -LiteralPath (Join-Path $destination "$name-SHA256.txt") -Value $lines -Encoding utf8NoBOM
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbitdesk-release
+          path: ${{ runner.temp }}/orbitdesk-release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbitdesk-release
+          path: ${{ runner.temp }}/orbitdesk-release/
+      - name: Publish the release with both archives and checksums
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          $version = $env:RELEASE_VERSION
+          $tag = "v$version"
+          $repository = $env:GITHUB_REPOSITORY
+          $existingRelease = gh api --paginate "repos/$repository/releases?per_page=100" --jq ".[] | select(.tag_name == `"$tag`") | .id"
+          if ($LASTEXITCODE -ne 0) { throw "Could not check releases for $repository." }
+          if ($existingRelease) {
+            Write-Output "Release $tag already exists."
+            return
+          }
+
+          $existingTag = git ls-remote --refs "$env:GITHUB_SERVER_URL/$repository.git" "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw "Could not check the remote tag $tag." }
+          if ($existingTag) {
+            throw "Tag $tag already exists without a release. Existing tags require review before publication."
+          }
+
+          $destination = Join-Path $env:RUNNER_TEMP 'orbitdesk-release'
+          $name = "OrbitDesk-$version"
+          $windowsZip = Join-Path $destination "$name-Windows.zip"
+          $sourceZip = Join-Path $destination "$name-kaynak.zip"
+          $checksums = Join-Path $destination "$name-SHA256.txt"
+          $notes = @'
+          Windows masaüstü çalışma alanı. Codex ekipleri, görev panosu, terminal oturumları ve isteğe bağlı Git worktree desteği sunar.
+
+          Codex ile sentetik dosya okuma ve gerçek model yanıtı doğrulandı. Antigravity, DeepSeek, Qwen Code ve Kimi Code entegrasyonları isteğe bağlıdır ve sağlayıcı kurulumu veya yetkilendirmesi gerektirebilir. Antigravity için gerçek model çalışması henüz doğrulanmadı.
+
+          Windows ZIP dosyasını çıkarıp `OrbitDesk.exe` uygulamasını açın. Kaynak kodu ve her iki ZIP için SHA-256 özetleri de yer alır.
+          '@
+          $notesFile = Join-Path $env:RUNNER_TEMP 'orbitdesk-release-notes.md'
+          Set-Content -LiteralPath $notesFile -Value $notes -Encoding utf8NoBOM
+
+          gh release create $tag $windowsZip $sourceZip $checksums --repo $repository --target $env:GITHUB_SHA --title "OrbitDesk $version" --notes-file $notesFile
+          if ($LASTEXITCODE -ne 0) { throw "Release creation failed for $tag." }
