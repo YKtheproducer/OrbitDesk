@@ -70,21 +70,39 @@ async function sourceRoot(projectPath) {
   await git(real, ["rev-parse", "--verify", "HEAD"]);
   return real;
 }
+async function managedDirectory(parent, name, create = false) {
+  const directory = path.join(parent, name);
+  if (create) {
+    try {
+      await fs.promises.mkdir(directory);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+  }
+  const entry = await fs.promises.lstat(directory);
+  if (
+    !entry.isDirectory() ||
+    entry.isSymbolicLink() ||
+    path.relative(directory, await fs.promises.realpath(directory)) !== ""
+  )
+    throw new Error("Çalışma alanı klasörü güvenli yönetilen yol değil.");
+  return directory;
+}
+async function managedParent(dataDir, root, target, create = false) {
+  if (create) await fs.promises.mkdir(dataDir, { recursive: true });
+  const data = await fs.promises.realpath(dataDir);
+  const worktrees = await managedDirectory(data, path.basename(root), create);
+  return managedDirectory(worktrees, path.basename(path.dirname(target)), create);
+}
 async function verifyWorktree({ dataDir, project, task }) {
-  const { target } = managedPath(dataDir, project.id, task.id);
+  const { root: managedRoot, target } = managedPath(dataDir, project.id, task.id);
   if (!task.worktreePath || path.resolve(task.worktreePath) !== target)
     throw new Error(
       "Görevin kayıtlı çalışma alanı yönetilen yolla eşleşmiyor.",
     );
   const root = await sourceRoot(project.path);
-  const real = await fs.promises.realpath(target);
-  const managedRoot = await fs.promises.realpath(
-    path.join(dataDir, "worktrees"),
-  );
-  if (!inside(managedRoot, real))
-    throw new Error(
-      "Çalışma alanı bağlantısı yönetilen klasörün dışına çıkıyor.",
-    );
+  const parent = await managedParent(dataDir, managedRoot, target);
+  const real = await managedDirectory(parent, path.basename(target));
   const common = await git(real, ["rev-parse", "--git-common-dir"]);
   const sourceCommon = await git(root, ["rev-parse", "--git-common-dir"]);
   if (
@@ -109,17 +127,18 @@ async function prepareTaskWorktree({ dataDir, project, task }) {
     project.id,
     task.id,
   );
-  await fs.promises.mkdir(path.dirname(target), { recursive: true });
-  const realManaged = await fs.promises.realpath(managedRoot);
-  const parent = await fs.promises.realpath(path.dirname(target));
-  if (!inside(realManaged, parent))
-    throw new Error("Çalışma alanı üst klasörü güvenli yönetilen yol değil.");
-  if (fs.existsSync(target))
+  const parent = await managedParent(dataDir, managedRoot, target, true);
+  const checkout = path.join(parent, path.basename(target));
+  try {
+    await fs.promises.lstat(checkout);
     throw new Error(
       "Bu görevin çalışma klasörü zaten var; mevcut dosyalar korunarak işlem durduruldu.",
     );
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   const branch = `orbit/task-${identifier(task.id)}`;
-  await git(root, ["worktree", "add", "-b", branch, "--", target, "HEAD"]);
+  await git(root, ["worktree", "add", "-b", branch, "--", checkout, "HEAD"]);
   return { path: target, branch };
 }
 async function taskDiff(options) {

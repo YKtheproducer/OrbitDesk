@@ -92,12 +92,26 @@ test("untracked symbolic links are described without reading their targets", asy
 });
 
 
-test("managed worktree parent cannot redirect through a directory link", async t => {
-  const f = await fixture(t);
-  const worktrees = path.join(f.dataDir, "worktrees"), outside = path.join(f.root, "outside");
-  await fs.promises.mkdir(worktrees); await fs.promises.mkdir(outside);
-  try { await fs.promises.symlink(outside, path.join(worktrees, f.project.id), process.platform === "win32" ? "junction" : "dir"); }
-  catch (error) { if (["EPERM", "EACCES", "ENOSYS"].includes(error.code)) { t.skip(`Directory links unavailable: ${error.code}`); return; } throw error; }
-  await assert.rejects(prepareTaskWorktree(f), /güvenli/);
-  assert.deepEqual(await fs.promises.readdir(outside), []);
-});
+for (const linkedDirectory of ["worktrees root", "project directory"]) {
+  test(`managed worktree rejects a directory link at the ${linkedDirectory}`, async t => {
+    const f = await fixture(t);
+    const { root, target } = managedPath(f.dataDir, f.project.id, f.task.id);
+    const link = linkedDirectory === "worktrees root" ? root : path.dirname(target);
+    const outside = path.join(f.root, "outside");
+    await fs.promises.mkdir(path.dirname(link), { recursive: true });
+    await fs.promises.mkdir(outside);
+    try {
+      await fs.promises.symlink(outside, link, process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+      if (!["EPERM", "EACCES", "ENOSYS"].includes(error.code)) throw error;
+      t.skip(`Directory links unavailable: ${error.code}`);
+      return;
+    }
+    await assert.rejects(prepareTaskWorktree(f), /güvenli/);
+    await assert.rejects(verifyWorktree({
+      ...f,
+      task: { ...f.task, worktreePath: target, branch: "orbit/task-task-1" },
+    }), /güvenli/);
+    assert.deepEqual(await fs.promises.readdir(outside), []);
+  });
+}

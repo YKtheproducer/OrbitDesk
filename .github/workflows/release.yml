@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/release.yml'
+      - 'core/**'
+      - 'tests/**'
       - 'package.json'
       - 'package-lock.json'
       - 'providers/package.json'
