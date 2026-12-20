@@ -1,0 +1,14 @@
+node_modules/
+dist/
+release/
+.local-data/
+.smoke-data*/
+.orbit-workspace/
+test-results/
+.env
+.env.*
+*.log
+*.db
+*.db-*
+*.sqlite*
+OrbitDesk-live-check.json

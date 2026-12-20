@@ -31,4 +31,3 @@ DeepSeek için resmi Harness veya `dsh` CLI kurulumu ve uygulama dışında `DEE
 `npm test` birim ve entegrasyon testlerini, `npm run build` tür denetimini ve derlemeyi çalıştırır. `npm run test:desktop` Electron masaüstü testidir. `npm run package:win` Windows paketini oluşturur.
 
 Kodun üçüncü taraf bağımlılıkları için [bildirimlere](THIRD-PARTY-NOTICES.md) bakın.
-
