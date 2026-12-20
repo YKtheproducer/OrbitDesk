@@ -14,6 +14,7 @@ Windows x64, Node.js 24 ve Git gereklidir. Codex CLI kurun ve Codex hesabınızl
 
 ```powershell
 npm ci
+node node_modules/electron/install.js
 node scripts/install-providers.cjs
 npm run dev
 ```
