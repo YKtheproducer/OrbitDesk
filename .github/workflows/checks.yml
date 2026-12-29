@@ -12,3 +12,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Install Electron runtime
+        run: node node_modules/electron/install.js
+      - name: Electron desktop smoke test
+        timeout-minutes: 10
+        run: npm run test:desktop
